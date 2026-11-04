@@ -9,6 +9,8 @@ const kv = new Redis({
 
 export async function saveRecipe(recipe: Recipe): Promise<void> {
   await kv.set(`recipe:${recipe.id}`, recipe);
+  // A retry of the same id should not add a second copy to the list.
+  await kv.lrem("recipes", 0, recipe.id);
   await kv.lpush("recipes", recipe.id);
 }
 

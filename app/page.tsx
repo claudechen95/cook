@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import type { Recipe, Ingredient } from "@/lib/types";
 
 // ── API helpers ───────────────────────────────────────────────────────────────
@@ -60,6 +60,36 @@ async function extractFrames(videoSrc: string, count = 8): Promise<string[]> {
   });
 }
 
+// ── Lazy-loaded base64 image ──────────────────────────────────────────────────
+
+function LazyFrame({ b64, alt, className }: { b64: string; alt: string; className?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => { if (entry.isIntersecting) { setVisible(true); observer.disconnect(); } },
+      { rootMargin: "200px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div ref={ref} className={className} style={{ aspectRatio: "16/9" }}>
+      {visible && (
+        <img
+          src={`data:image/jpeg;base64,${b64}`}
+          alt={alt}
+          className="w-full h-full object-cover rounded-xl"
+        />
+      )}
+    </div>
+  );
+}
+
 // ── Recipe display components ─────────────────────────────────────────────────
 
 function IngredientList({ ingredients }: { ingredients: Ingredient[] }) {
@@ -87,10 +117,10 @@ function StepList({ steps, stepFrames }: { steps: string[]; stepFrames?: string[
         return (
           <li key={i}>
             {frame && (
-              <img
-                src={`data:image/jpeg;base64,${frame}`}
+              <LazyFrame
+                b64={frame}
                 alt={`Step ${i + 1}`}
-                className="w-full rounded-xl object-cover mb-3 aspect-video"
+                className="w-full rounded-xl overflow-hidden mb-3"
               />
             )}
             <div className="flex gap-3">
@@ -162,8 +192,21 @@ function RecipeView({
         )}
       </div>
 
-      {/* Action slot (save button or view-original link) */}
-      {actionSlot && <div className="px-4 pb-6 pt-2 border-t border-gray-100">{actionSlot}</div>}
+      {(recipe.igUrl || actionSlot) && (
+        <div className="px-4 pb-6 pt-3 border-t border-gray-100 space-y-3">
+          {recipe.igUrl && (
+            <a
+              href={recipe.igUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block w-full bg-black text-white py-3 rounded-xl text-sm font-semibold text-center"
+            >
+              Watch original
+            </a>
+          )}
+          {actionSlot}
+        </div>
+      )}
     </div>
   );
 }
@@ -186,16 +229,38 @@ function ExtractScreen() {
   const [phase, setPhase] = useState<Phase>("idle");
   const [errorMsg, setErrorMsg] = useState("");
   const [recipe, setRecipe] = useState<Recipe | null>(null);
-  const [saved, setSaved] = useState(false);
+  const [saveState, setSaveState] = useState<"saving" | "saved" | "error">("saving");
+  const saveGen = useRef(0);
 
   const busy = phase === "fetching" || phase === "extracting" || phase === "analyzing";
 
+  function persistRecipe(recipeToSave: Recipe) {
+    const gen = ++saveGen.current;
+    setSaveState("saving");
+    void (async () => {
+      try {
+        const res = await fetch("/api/recipes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ recipe: recipeToSave }),
+        });
+        if (saveGen.current !== gen) return;
+        setSaveState(res.ok ? "saved" : "error");
+      } catch {
+        if (saveGen.current !== gen) return;
+        setSaveState("error");
+      }
+    })();
+  }
+
   async function handleExtract(e: React.FormEvent) {
     e.preventDefault();
+    // Drop any in-flight save status from a previous extract.
+    saveGen.current += 1;
     setPhase("fetching");
     setErrorMsg("");
     setRecipe(null);
-    setSaved(false);
+    setSaveState("saving");
 
     try {
       const [info, blobUrl] = await Promise.all([getVideoInfo(url), downloadVideo(url)]);
@@ -214,20 +279,11 @@ function ExtractScreen() {
 
       setRecipe(data.recipe);
       setPhase("done");
+      persistRecipe(data.recipe);
     } catch (err) {
       setPhase("error");
       setErrorMsg(err instanceof Error ? err.message : "Something went wrong.");
     }
-  }
-
-  async function handleSave() {
-    if (!recipe) return;
-    const res = await fetch("/api/recipes", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ recipe }),
-    });
-    if (res.ok) setSaved(true);
   }
 
   if (recipe) {
@@ -236,15 +292,20 @@ function ExtractScreen() {
         recipe={recipe}
         onBack={() => { setRecipe(null); setPhase("idle"); }}
         actionSlot={
-          saved ? (
+          saveState === "saved" ? (
             <p className="text-center text-sm text-green-600 font-medium py-2">Saved to your recipes</p>
+          ) : saveState === "error" ? (
+            <div className="space-y-2">
+              <p className="text-center text-sm text-red-600">Couldn&apos;t save this recipe.</p>
+              <button
+                onClick={() => persistRecipe(recipe)}
+                className="w-full border border-gray-300 py-3 rounded-xl text-sm font-semibold"
+              >
+                Try again
+              </button>
+            </div>
           ) : (
-            <button
-              onClick={handleSave}
-              className="w-full bg-black text-white py-3 rounded-xl text-sm font-semibold"
-            >
-              Save recipe
-            </button>
+            <p className="text-center text-sm text-gray-400 py-2">Saving…</p>
           )
         }
       />
@@ -320,22 +381,12 @@ function RecipesScreen() {
         recipe={viewing}
         onBack={() => setViewing(null)}
         actionSlot={
-          <div className="flex items-center justify-between">
-            <a
-              href={viewing.igUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-sm text-gray-400 underline underline-offset-2"
-            >
-              View original
-            </a>
-            <button
-              onClick={() => handleDelete(viewing.id)}
-              className="text-sm text-red-500"
-            >
-              Delete
-            </button>
-          </div>
+          <button
+            onClick={() => handleDelete(viewing.id)}
+            className="w-full text-sm text-red-500 py-1"
+          >
+            Delete
+          </button>
         }
       />
     );
@@ -366,7 +417,7 @@ function RecipesScreen() {
     return (
       <div className="flex flex-col items-center justify-center h-full text-center px-6 gap-2">
         <p className="text-gray-400 text-sm">No saved recipes yet.</p>
-        <p className="text-gray-300 text-xs">Extract one and tap Save.</p>
+        <p className="text-gray-300 text-xs">Extract one and it saves here.</p>
       </div>
     );
   }
@@ -418,14 +469,14 @@ export default function Home() {
   const [tab, setTab] = useState<Tab>("extract");
 
   return (
-    <div className="flex flex-col h-[100dvh] max-w-lg mx-auto">
-      {/* Screen */}
-      <div className="flex-1 overflow-hidden">
+    <div className="max-w-lg mx-auto">
+      {/* Screen — full viewport minus nav height (56px) */}
+      <div className="h-[100dvh] pb-14 overflow-hidden">
         {tab === "extract" ? <ExtractScreen /> : <RecipesScreen />}
       </div>
 
-      {/* Bottom nav */}
-      <nav className="flex border-t border-gray-200 bg-white shrink-0">
+      {/* Bottom nav — fixed to viewport bottom */}
+      <nav className="fixed bottom-0 inset-x-0 max-w-lg mx-auto flex border-t border-gray-200 bg-white" style={{paddingBottom: "env(safe-area-inset-bottom)"}}>
         {(["extract", "recipes"] as Tab[]).map((t) => (
           <button
             key={t}
