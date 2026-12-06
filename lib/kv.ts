@@ -21,6 +21,10 @@ export async function getRecipes(): Promise<Recipe[]> {
   return recipes.filter((r): r is Recipe => r !== null);
 }
 
+export async function getRecipe(id: string): Promise<Recipe | null> {
+  return kv.get<Recipe>(`recipe:${id}`);
+}
+
 export async function deleteRecipe(id: string): Promise<void> {
   await kv.del(`recipe:${id}`);
   await kv.lrem("recipes", 0, id);

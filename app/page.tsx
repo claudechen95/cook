@@ -28,23 +28,59 @@ async function downloadVideo(igUrl: string): Promise<string> {
   return URL.createObjectURL(await res.blob());
 }
 
+async function uploadVideoFile(igUrl: string, file: File): Promise<void> {
+  const res = await fetch("/api/video-upload", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url: igUrl }),
+  });
+  if (!res.ok) throw new Error("upload link failed");
+  const { putUrl } = await res.json();
+  const put = await fetch(putUrl, { method: "PUT", headers: { "Content-Type": "video/mp4" }, body: file });
+  if (!put.ok) throw new Error("upload failed");
+}
+
 async function extractFrames(videoSrc: string, count = 8): Promise<string[]> {
   return new Promise((resolve, reject) => {
     const video = document.createElement("video");
     video.muted = true;
-    video.preload = "metadata";
+    video.playsInline = true;
+    video.preload = "auto";
+    // Some browsers won't load or seek a video that isn't in the document.
+    video.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none";
+    document.body.appendChild(video);
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d")!;
     const frames: string[] = [];
     let idx = 0;
+    let stall: ReturnType<typeof setTimeout>;
 
-    const seekNext = () => {
-      video.currentTime = video.duration * (0.05 + (idx / Math.max(count - 1, 1)) * 0.9);
+    const finish = (err?: Error) => {
+      clearTimeout(stall);
+      video.remove();
+      video.removeAttribute("src");
+      video.load();
+      if (err) reject(err);
+      else resolve(frames);
     };
-    video.addEventListener("error", () => reject(new Error("Video failed to load.")));
+    // Every step (metadata, each seek) must make progress, or we fail instead of hanging.
+    const arm = () => {
+      clearTimeout(stall);
+      stall = setTimeout(
+        () => finish(new Error("Video stalled while extracting frames. Keep this tab in the foreground and try again.")),
+        15000
+      );
+    };
+    const seekNext = () => {
+      arm();
+      const t = video.duration * (0.05 + (idx / Math.max(count - 1, 1)) * 0.9);
+      // Seeking to the current time fires no "seeked" event.
+      video.currentTime = Math.abs(t - video.currentTime) < 0.001 ? t + 0.01 : t;
+    };
+    video.addEventListener("error", () => finish(new Error("Video failed to load.")));
     video.addEventListener("loadedmetadata", () => {
       if (!video.duration || !isFinite(video.duration))
-        return reject(new Error("Could not determine video duration."));
+        return finish(new Error("Could not determine video duration."));
       canvas.width = Math.min(video.videoWidth, 720);
       canvas.height = Math.round((canvas.width * video.videoHeight) / video.videoWidth);
       seekNext();
@@ -53,9 +89,10 @@ async function extractFrames(videoSrc: string, count = 8): Promise<string[]> {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       frames.push(canvas.toDataURL("image/jpeg", 0.75).split(",")[1]);
       idx++;
-      if (idx >= count) resolve(frames);
+      if (idx >= count) finish();
       else seekNext();
     });
+    arm();
     video.src = videoSrc;
   });
 }
@@ -136,6 +173,43 @@ function StepList({ steps, stepFrames }: { steps: string[]; stepFrames?: string[
   );
 }
 
+function VideoPlayer({ igUrl }: { igUrl: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    fetch(`/api/video?url=${encodeURIComponent(igUrl)}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((d) => live && setSrc(d.url))
+      .catch(() => live && setFailed(true));
+    return () => {
+      live = false;
+    };
+  }, [igUrl]);
+
+  if (failed)
+    return <p className="text-sm text-gray-400">Couldn&apos;t load the video. Use Watch original.</p>;
+  if (!src)
+    return (
+      <div className="flex items-center gap-2 text-sm text-gray-500">
+        <span className="inline-block w-4 h-4 border-2 border-gray-300 border-t-black rounded-full animate-spin" />
+        Loading video…
+      </div>
+    );
+  return (
+    <video
+      src={src}
+      controls
+      playsInline
+      preload="metadata"
+      onError={() => setFailed(true)}
+      className="w-full rounded-xl bg-black"
+      style={{ maxHeight: "75vh" }}
+    />
+  );
+}
+
 function RecipeView({
   recipe,
   onBack,
@@ -145,7 +219,7 @@ function RecipeView({
   onBack?: () => void;
   actionSlot?: React.ReactNode;
 }) {
-  const [tab, setTab] = useState<"ingredients" | "steps">("ingredients");
+  const [tab, setTab] = useState<"ingredients" | "steps" | "video">("ingredients");
 
   return (
     <div className="flex flex-col h-full">
@@ -164,7 +238,7 @@ function RecipeView({
 
       {/* Tabs */}
       <div className="flex border-b border-gray-100">
-        {(["ingredients", "steps"] as const).map((t) => (
+        {(recipe.igUrl ? (["ingredients", "steps", "video"] as const) : (["ingredients", "steps"] as const)).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -181,8 +255,10 @@ function RecipeView({
       <div className="flex-1 overflow-y-auto px-4 py-4">
         {tab === "ingredients" ? (
           <IngredientList ingredients={recipe.ingredients} />
-        ) : (
+        ) : tab === "steps" ? (
           <StepList steps={recipe.steps} stepFrames={recipe.stepFrames} />
+        ) : (
+          <VideoPlayer igUrl={recipe.igUrl} />
         )}
         {recipe.notes && (
           <div className="mt-4 bg-amber-50 border border-amber-100 rounded-xl px-4 py-3 text-sm text-amber-800">
@@ -226,6 +302,7 @@ const PHASE_MESSAGES: Record<Phase, string> = {
 
 function ExtractScreen() {
   const [url, setUrl] = useState("");
+  const [file, setFile] = useState<File | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
   const [errorMsg, setErrorMsg] = useState("");
   const [recipe, setRecipe] = useState<Recipe | null>(null);
@@ -263,7 +340,10 @@ function ExtractScreen() {
     setSaveState("saving");
 
     try {
-      const [info, blobUrl] = await Promise.all([getVideoInfo(url), downloadVideo(url)]);
+      // A picked file replaces the download, which only works while the Mac is on.
+      const [info, blobUrl] = file
+        ? [{ title: "", description: "" }, URL.createObjectURL(file)]
+        : await Promise.all([getVideoInfo(url), downloadVideo(url)]);
       setPhase("extracting");
       const frames = await extractFrames(blobUrl);
       URL.revokeObjectURL(blobUrl);
@@ -277,6 +357,7 @@ function ExtractScreen() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Failed to extract recipe");
 
+      if (file) await uploadVideoFile(url, file).catch(() => {});
       setRecipe(data.recipe);
       setPhase("done");
       persistRecipe(data.recipe);
@@ -329,6 +410,16 @@ function ExtractScreen() {
           disabled={busy}
           required
         />
+        <label className="block text-xs text-gray-500">
+          {file ? `Using file: ${file.name}` : "Mac off or download failing? Pick the saved video instead:"}
+          <input
+            type="file"
+            accept="video/*"
+            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            disabled={busy}
+            className="mt-1 block w-full text-xs"
+          />
+        </label>
         <button
           type="submit"
           disabled={busy}
