@@ -37,15 +37,17 @@ async function runJob(job: Job) {
 
 // POST { url } -> { ok: true } straight away; the recipe appears in the list when it's ready.
 export async function POST(request: Request) {
-  const { url } = await request.json().catch(() => ({}));
-  const code = typeof url === "string" ? shortcode(url) : null;
+  const body = await request.json().catch(() => ({}));
+  // A share can wrap the link in other text ("Check this out https://..."); keep just the link.
+  const url = typeof body.url === "string" ? body.url.match(/https?:\/\/(?:www\.)?instagram\.com\/[^\s]+/)?.[0] : undefined;
+  const code = url ? shortcode(url) : null;
   if (!code) return NextResponse.json({ error: "Invalid Instagram URL" }, { status: 400 });
 
   // The same post shared twice while it's still working is one job.
   const running = (await listJobs()).find((j) => j.status === "working" && shortcode(j.url) === code);
   if (running) return NextResponse.json({ ok: true, jobId: running.id });
 
-  const job: Job = { id: crypto.randomUUID(), url, status: "working", startedAt: new Date().toISOString() };
+  const job: Job = { id: crypto.randomUUID(), url: url!, status: "working", startedAt: new Date().toISOString() };
   await putJob(job);
   after(() => runJob(job));
   return NextResponse.json({ ok: true, jobId: job.id });
