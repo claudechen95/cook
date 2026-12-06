@@ -38,9 +38,26 @@ export interface Job {
   status: "working" | "error";
   error?: string;
   startedAt: string;
+  /** Tries started so far, counting the one in progress. */
+  attempts: number;
+  /** True when retrying can't help (a photo-only post, a bad link). */
+  permanent?: boolean;
+  /** When the app may pick a failed job up again. */
+  nextRetryAt?: string;
 }
 
+export const MAX_ATTEMPTS = Number(process.env.JOB_MAX_ATTEMPTS) || 10;
 const JOB_TTL = 60 * 60 * 24 * 3;
+
+/** Claim the one failure notification for a job. False if it was already sent. */
+export async function claimNotify(id: string): Promise<boolean> {
+  return (await kv.set(`jobnotify:${id}`, "1", { nx: true, ex: JOB_TTL })) === "OK";
+}
+
+/** Claim a failed job for a retry. False if another request already took it. */
+export async function claimJob(id: string): Promise<boolean> {
+  return (await kv.set(`joblock:${id}`, "1", { nx: true, ex: 60 })) === "OK";
+}
 
 export async function putJob(job: Job): Promise<void> {
   await kv.set(`job:${job.id}`, job, { ex: JOB_TTL });
@@ -51,7 +68,7 @@ export async function listJobs(): Promise<Job[]> {
   const ids = await kv.smembers("jobs");
   if (!ids.length) return [];
   const jobs = await Promise.all(ids.map((id) => kv.get<Job>(`job:${id}`)));
-  const live = jobs.filter((j): j is Job => j !== null);
+  const live = jobs.filter((j): j is Job => j !== null).map((j) => ({ ...j, attempts: j.attempts ?? 1 }));
   const gone = ids.filter((id) => !live.some((j) => j.id === id));
   if (gone.length) await kv.srem("jobs", ...gone);
   // A job the server was killed in the middle of never reports back; don't let it spin forever.
@@ -59,7 +76,7 @@ export async function listJobs(): Promise<Job[]> {
   return live
     .map((j) =>
       j.status === "working" && Date.now() - Date.parse(j.startedAt) > STALE_MS
-        ? { ...j, status: "error" as const, error: "Timed out - dismiss this and try sharing it again." }
+        ? { ...j, status: "error" as const, error: "Timed out." }
         : j
     )
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));

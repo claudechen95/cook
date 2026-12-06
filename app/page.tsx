@@ -286,7 +286,10 @@ function RecipesScreen() {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [loading, setLoading] = useState(true);
   const [viewing, setViewing] = useState<Recipe | null>(null);
-  const [jobs, setJobs] = useState<{ id: string; url: string; status: "working" | "error"; error?: string }[]>([]);
+  const [jobs, setJobs] = useState<
+    { id: string; url: string; status: "working" | "error"; error?: string; attempts: number; retrying?: boolean }[]
+  >([]);
+  const [maxTries, setMaxTries] = useState(10);
 
   async function load() {
     try {
@@ -296,6 +299,7 @@ function RecipesScreen() {
       ]);
       setRecipes(r.recipes ?? []);
       setJobs(j.jobs ?? []);
+      if (j.max) setMaxTries(j.max);
     } catch {}
     setLoading(false);
   }
@@ -305,7 +309,7 @@ function RecipesScreen() {
   }, []);
 
   // Recipes shared from another app finish in the background; check back while any are working.
-  const working = jobs.some((j) => j.status === "working");
+  const working = jobs.some((j) => j.status === "working" || j.retrying);
   useEffect(() => {
     if (!working) return;
     const t = setInterval(() => void load(), 5000);
@@ -377,27 +381,38 @@ function RecipesScreen() {
       </div>
       {jobs.length > 0 && (
         <ul className="px-4 pb-2 space-y-2">
-          {jobs.map((j) => (
-            <li
-              key={j.id}
-              className={`flex items-center gap-3 rounded-xl px-4 py-3 text-sm ${
-                j.status === "error" ? "bg-red-50 text-red-700" : "bg-gray-50 text-gray-600"
-              }`}
-            >
-              {j.status === "working" ? (
-                <span className="inline-block w-4 h-4 border-2 border-gray-300 border-t-black rounded-full animate-spin shrink-0" />
-              ) : null}
-              <div className="min-w-0 flex-1">
-                <p className="font-medium">{j.status === "working" ? "Adding a recipe…" : "Couldn't add a recipe"}</p>
-                <p className="text-xs opacity-70 truncate">{j.status === "error" ? j.error : j.url}</p>
-              </div>
-              {j.status === "error" && (
-                <button onClick={() => dismissJob(j.id)} className="text-xs underline shrink-0">
-                  Dismiss
-                </button>
-              )}
-            </li>
-          ))}
+          {jobs.map((j) => {
+            const final = j.status === "error" && !j.retrying;
+            return (
+              <li
+                key={j.id}
+                className={`flex items-center gap-3 rounded-xl px-4 py-3 text-sm ${
+                  final ? "bg-red-50 text-red-700" : "bg-gray-50 text-gray-600"
+                }`}
+              >
+                {!final && (
+                  <span className="inline-block w-4 h-4 border-2 border-gray-300 border-t-black rounded-full animate-spin shrink-0" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">
+                    {final
+                      ? "Couldn't add a recipe"
+                      : j.retrying
+                        ? `Hit a snag, retrying (try ${j.attempts} of ${maxTries})…`
+                        : j.attempts > 1
+                          ? `Adding a recipe (try ${j.attempts} of ${maxTries})…`
+                          : "Adding a recipe…"}
+                  </p>
+                  <p className="text-xs opacity-70 truncate">{j.status === "error" ? j.error : j.url}</p>
+                </div>
+                {final && (
+                  <button onClick={() => dismissJob(j.id)} className="text-xs underline shrink-0">
+                    Dismiss
+                  </button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       <ul className="divide-y divide-gray-100 px-4">
