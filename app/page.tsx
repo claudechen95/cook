@@ -25,7 +25,7 @@ async function downloadVideo(igUrl: string): Promise<string> {
     const data = await res.json();
     throw new Error(data.error ?? "Failed to download video");
   }
-  return URL.createObjectURL(await res.blob());
+  return (await res.json()).url;
 }
 
 async function uploadVideoFile(igUrl: string, file: File): Promise<void> {
@@ -44,6 +44,7 @@ async function extractFrames(videoSrc: string, count = 8): Promise<string[]> {
   return new Promise((resolve, reject) => {
     const video = document.createElement("video");
     video.muted = true;
+    video.crossOrigin = "anonymous"; // S3 links are cross-origin; without this the canvas can't be read
     video.playsInline = true;
     video.preload = "auto";
     // Some browsers won't load or seek a video that isn't in the document.

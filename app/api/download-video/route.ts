@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
-import { cacheVideo, downloadPost } from "@/lib/videos";
+import { playbackUrl } from "@/lib/videos";
 
+// Downloading and storing a video can take a while.
+export const maxDuration = 60;
+
+// POST { url } -> { url: <signed link to the stored video> }
+// The video goes to S3 rather than back through this response, which Vercel caps at ~4.5 MB.
 export async function POST(request: Request) {
   const { url } = await request.json();
 
@@ -8,17 +13,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid Instagram URL" }, { status: 400 });
   }
 
-  const result = await downloadPost(url);
-  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });
-
-  // Keep a copy so the saved recipe can play the video back later.
-  await cacheVideo(url, result.video);
-
-  return new Response(result.video, {
-    headers: {
-      "Content-Type": "video/mp4",
-      "Content-Length": String(result.video.length),
-      "Cache-Control": "private, max-age=300",
-    },
-  });
+  const found = await playbackUrl(url);
+  if ("error" in found) return NextResponse.json({ error: found.error }, { status: found.status });
+  return NextResponse.json(found, { headers: { "Cache-Control": "no-store" } });
 }

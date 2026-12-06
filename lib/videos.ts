@@ -36,7 +36,7 @@ export type DownloadResult =
   | { ok: true; video: Buffer<ArrayBuffer> }
   | { ok: false; error: string; status: number };
 
-export async function downloadPost(url: string): Promise<DownloadResult> {
+async function downloadViaYtDlp(url: string): Promise<DownloadResult> {
   try {
     // Pass 1: metadata, to find which item in the post actually holds the video.
     const probe = await probePost(url);
@@ -73,6 +73,52 @@ export async function downloadPost(url: string): Promise<DownloadResult> {
   } catch (err) {
     return { ok: false, error: spawnErrorMessage(err), status: 500 };
   }
+}
+
+/** Hosted downloader, for when yt-dlp can't run (Vercel) or Instagram refuses it. */
+async function downloadViaApi(url: string): Promise<DownloadResult> {
+  const { RAPIDAPI_KEY, RAPIDAPI_HOST } = process.env;
+  if (!RAPIDAPI_KEY || !RAPIDAPI_HOST) return { ok: false, error: "No downloader configured.", status: 500 };
+  try {
+    const res = await fetch(`https://${RAPIDAPI_HOST}/fetch?url=${encodeURIComponent(url)}`, {
+      headers: { "x-rapidapi-host": RAPIDAPI_HOST, "x-rapidapi-key": RAPIDAPI_KEY },
+      signal: AbortSignal.timeout(30_000),
+    });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) {
+      return { ok: false, error: "Couldn't fetch that post. It may be private.", status: 422 };
+    }
+    const link = findVideoLink(data);
+    if (!link) return { ok: false, error: "That post has no video - it looks like photos only.", status: 422 };
+
+    const file = await fetch(link, { signal: AbortSignal.timeout(45_000) });
+    if (!file.ok) return { ok: false, error: "Couldn't download the video.", status: 422 };
+    const video = Buffer.from(await file.arrayBuffer());
+    return video.length ? { ok: true, video } : { ok: false, error: "Couldn't download the video.", status: 422 };
+  } catch (err) {
+    console.error("Downloader API failed:", err);
+    return { ok: false, error: "Couldn't download the video.", status: 502 };
+  }
+}
+
+/** The first video's direct link, whether the response is one item or a carousel. */
+function findVideoLink(node: unknown): string | null {
+  if (!node || typeof node !== "object") return null;
+  const o = node as Record<string, unknown>;
+  if (o.type === "video" && typeof o.download_url === "string") return o.download_url;
+  for (const child of Object.values(o)) {
+    const found = Array.isArray(child) ? child.map(findVideoLink).find(Boolean) : findVideoLink(child);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** yt-dlp first (free, runs on the Mac); the hosted API when that can't. */
+export async function downloadPost(url: string): Promise<DownloadResult> {
+  const local = await downloadViaYtDlp(url);
+  if (local.ok) return local;
+  const hosted = await downloadViaApi(url);
+  return hosted.ok ? hosted : local;
 }
 
 /** Keep a copy for playback. Best effort: a storage hiccup must not fail an extraction. */
