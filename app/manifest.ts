@@ -6,6 +6,8 @@ export default function manifest(): MetadataRoute.Manifest {
     short_name: "Cook",
     description: "Turn any Instagram cooking video into a recipe.",
     start_url: "/",
+    // Android: lets the installed app appear in the share sheet. iOS ignores this.
+    share_target: { action: "/", method: "GET", params: { url: "url", text: "text", title: "title" } },
     display: "standalone",
     background_color: "#ffffff",
     theme_color: "#ffffff",

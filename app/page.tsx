@@ -331,8 +331,7 @@ function ExtractScreen() {
     })();
   }
 
-  async function handleExtract(e: React.FormEvent) {
-    e.preventDefault();
+  async function runExtract(target: string, picked: File | null) {
     // Drop any in-flight save status from a previous extract.
     saveGen.current += 1;
     setPhase("fetching");
@@ -342,9 +341,9 @@ function ExtractScreen() {
 
     try {
       // A picked file replaces the download, which only works while the Mac is on.
-      const [info, blobUrl] = file
-        ? [{ title: "", description: "" }, URL.createObjectURL(file)]
-        : await Promise.all([getVideoInfo(url), downloadVideo(url)]);
+      const [info, blobUrl] = picked
+        ? [{ title: "", description: "" }, URL.createObjectURL(picked)]
+        : await Promise.all([getVideoInfo(target), downloadVideo(target)]);
       setPhase("extracting");
       const frames = await extractFrames(blobUrl);
       URL.revokeObjectURL(blobUrl);
@@ -353,12 +352,12 @@ function ExtractScreen() {
       const res = await fetch("/api/extract-recipe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ frames, caption: info.description, igUrl: url }),
+        body: JSON.stringify({ frames, caption: info.description, igUrl: target }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Failed to extract recipe");
 
-      if (file) await uploadVideoFile(url, file).catch(() => {});
+      if (picked) await uploadVideoFile(target, picked).catch(() => {});
       setRecipe(data.recipe);
       setPhase("done");
       persistRecipe(data.recipe);
@@ -367,6 +366,27 @@ function ExtractScreen() {
       setErrorMsg(err instanceof Error ? err.message : "Something went wrong.");
     }
   }
+
+  function handleExtract(e: React.FormEvent) {
+    e.preventDefault();
+    void runExtract(url, file);
+  }
+
+  // Opened from a share (Shortcut, share sheet, native app): /?url=<link> starts straight away.
+  const shared = useRef(false);
+  useEffect(() => {
+    if (shared.current) return;
+    const q = new URLSearchParams(window.location.search);
+    const link = [q.get("url"), q.get("text"), q.get("title")]
+      .join(" ")
+      .match(/https?:\/\/(?:www\.)?instagram\.com\/[^\s]+/)?.[0];
+    if (!link) return;
+    shared.current = true;
+    window.history.replaceState(null, "", window.location.pathname);
+    setUrl(link);
+    void runExtract(link, null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (recipe) {
     return (
