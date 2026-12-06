@@ -29,3 +29,35 @@ export async function deleteRecipe(id: string): Promise<void> {
   await kv.del(`recipe:${id}`);
   await kv.lrem("recipes", 0, id);
 }
+
+// ── Background jobs: a shared link being turned into a recipe ─────────────────
+
+export interface Job {
+  id: string;
+  url: string;
+  status: "working" | "error";
+  error?: string;
+  startedAt: string;
+}
+
+const JOB_TTL = 60 * 60 * 24 * 3;
+
+export async function putJob(job: Job): Promise<void> {
+  await kv.set(`job:${job.id}`, job, { ex: JOB_TTL });
+  await kv.sadd("jobs", job.id);
+}
+
+export async function listJobs(): Promise<Job[]> {
+  const ids = await kv.smembers("jobs");
+  if (!ids.length) return [];
+  const jobs = await Promise.all(ids.map((id) => kv.get<Job>(`job:${id}`)));
+  const live = jobs.filter((j): j is Job => j !== null);
+  const gone = ids.filter((id) => !live.some((j) => j.id === id));
+  if (gone.length) await kv.srem("jobs", ...gone);
+  return live.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+}
+
+export async function deleteJob(id: string): Promise<void> {
+  await kv.del(`job:${id}`);
+  await kv.srem("jobs", id);
+}

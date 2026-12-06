@@ -5,99 +5,6 @@ import type { Recipe, Ingredient } from "@/lib/types";
 
 // ── API helpers ───────────────────────────────────────────────────────────────
 
-async function getVideoInfo(igUrl: string): Promise<{ title: string; description: string }> {
-  const res = await fetch("/api/video-info", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url: igUrl }),
-  });
-  if (!res.ok) return { title: "", description: "" };
-  return res.json();
-}
-
-async function downloadVideo(igUrl: string): Promise<string> {
-  const res = await fetch("/api/download-video", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url: igUrl }),
-  });
-  if (!res.ok) {
-    const data = await res.json();
-    throw new Error(data.error ?? "Failed to download video");
-  }
-  return (await res.json()).url;
-}
-
-async function uploadVideoFile(igUrl: string, file: File): Promise<void> {
-  const res = await fetch("/api/video-upload", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url: igUrl }),
-  });
-  if (!res.ok) throw new Error("upload link failed");
-  const { putUrl } = await res.json();
-  const put = await fetch(putUrl, { method: "PUT", headers: { "Content-Type": "video/mp4" }, body: file });
-  if (!put.ok) throw new Error("upload failed");
-}
-
-async function extractFrames(videoSrc: string, count = 8): Promise<string[]> {
-  return new Promise((resolve, reject) => {
-    const video = document.createElement("video");
-    video.muted = true;
-    video.crossOrigin = "anonymous"; // S3 links are cross-origin; without this the canvas can't be read
-    video.playsInline = true;
-    video.preload = "auto";
-    // Some browsers won't load or seek a video that isn't in the document.
-    video.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none";
-    document.body.appendChild(video);
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d")!;
-    const frames: string[] = [];
-    let idx = 0;
-    let stall: ReturnType<typeof setTimeout>;
-
-    const finish = (err?: Error) => {
-      clearTimeout(stall);
-      video.remove();
-      video.removeAttribute("src");
-      video.load();
-      if (err) reject(err);
-      else resolve(frames);
-    };
-    // Every step (metadata, each seek) must make progress, or we fail instead of hanging.
-    const arm = () => {
-      clearTimeout(stall);
-      stall = setTimeout(
-        () => finish(new Error("Video stalled while extracting frames. Keep this tab in the foreground and try again.")),
-        15000
-      );
-    };
-    const seekNext = () => {
-      arm();
-      const t = video.duration * (0.05 + (idx / Math.max(count - 1, 1)) * 0.9);
-      // Seeking to the current time fires no "seeked" event.
-      video.currentTime = Math.abs(t - video.currentTime) < 0.001 ? t + 0.01 : t;
-    };
-    video.addEventListener("error", () => finish(new Error("Video failed to load.")));
-    video.addEventListener("loadedmetadata", () => {
-      if (!video.duration || !isFinite(video.duration))
-        return finish(new Error("Could not determine video duration."));
-      canvas.width = Math.min(video.videoWidth, 720);
-      canvas.height = Math.round((canvas.width * video.videoHeight) / video.videoWidth);
-      seekNext();
-    });
-    video.addEventListener("seeked", () => {
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      frames.push(canvas.toDataURL("image/jpeg", 0.75).split(",")[1]);
-      idx++;
-      if (idx >= count) finish();
-      else seekNext();
-    });
-    arm();
-    video.src = videoSrc;
-  });
-}
-
 // ── Lazy-loaded base64 image ──────────────────────────────────────────────────
 
 function LazyFrame({ b64, alt, className }: { b64: string; alt: string; className?: string }) {
@@ -290,129 +197,53 @@ function RecipeView({
 
 // ── Extract screen ────────────────────────────────────────────────────────────
 
-type Phase = "idle" | "fetching" | "extracting" | "analyzing" | "done" | "error";
+// Pull the first Instagram post link out of whatever was pasted or shared.
+function findPostLink(text: string): string | null {
+  return text.match(/https?:\/\/(?:www\.)?instagram\.com\/[^\s]+/)?.[0] ?? null;
+}
 
-const PHASE_MESSAGES: Record<Phase, string> = {
-  idle: "",
-  fetching: "Fetching caption & downloading…",
-  extracting: "Extracting frames…",
-  analyzing: "Analyzing with Claude…",
-  done: "",
-  error: "",
-};
-
-function ExtractScreen() {
+function ExtractScreen({ onQueued }: { onQueued: () => void }) {
   const [url, setUrl] = useState("");
-  const [file, setFile] = useState<File | null>(null);
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [recipe, setRecipe] = useState<Recipe | null>(null);
-  const [saveState, setSaveState] = useState<"saving" | "saved" | "error">("saving");
-  const saveGen = useRef(0);
 
-  const busy = phase === "fetching" || phase === "extracting" || phase === "analyzing";
-
-  function persistRecipe(recipeToSave: Recipe) {
-    const gen = ++saveGen.current;
-    setSaveState("saving");
-    void (async () => {
-      try {
-        const res = await fetch("/api/recipes", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ recipe: recipeToSave }),
-        });
-        if (saveGen.current !== gen) return;
-        setSaveState(res.ok ? "saved" : "error");
-      } catch {
-        if (saveGen.current !== gen) return;
-        setSaveState("error");
-      }
-    })();
-  }
-
-  async function runExtract(target: string, picked: File | null) {
-    // Drop any in-flight save status from a previous extract.
-    saveGen.current += 1;
-    setPhase("fetching");
+  // The server does the work in the background, so this returns right away.
+  async function queue(link: string) {
+    setBusy(true);
     setErrorMsg("");
-    setRecipe(null);
-    setSaveState("saving");
-
     try {
-      // A picked file replaces the download, which only works while the Mac is on.
-      const [info, blobUrl] = picked
-        ? [{ title: "", description: "" }, URL.createObjectURL(picked)]
-        : await Promise.all([getVideoInfo(target), downloadVideo(target)]);
-      setPhase("extracting");
-      const frames = await extractFrames(blobUrl);
-      URL.revokeObjectURL(blobUrl);
-
-      setPhase("analyzing");
-      const res = await fetch("/api/extract-recipe", {
+      const res = await fetch("/api/queue", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ frames, caption: info.description, igUrl: target }),
+        body: JSON.stringify({ url: link }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Failed to extract recipe");
-
-      if (picked) await uploadVideoFile(target, picked).catch(() => {});
-      setRecipe(data.recipe);
-      setPhase("done");
-      persistRecipe(data.recipe);
+      if (!res.ok) throw new Error((await res.json()).error ?? "Couldn't add that link.");
+      setUrl("");
+      onQueued();
     } catch (err) {
-      setPhase("error");
       setErrorMsg(err instanceof Error ? err.message : "Something went wrong.");
+    } finally {
+      setBusy(false);
     }
   }
 
-  function handleExtract(e: React.FormEvent) {
+  function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    void runExtract(url, file);
+    void queue(findPostLink(url) ?? url);
   }
 
-  // Opened from a share (Shortcut, share sheet, native app): /?url=<link> starts straight away.
+  // Opened from a share (Shortcut, share sheet): /?url=<link> adds it straight away.
   const shared = useRef(false);
   useEffect(() => {
     if (shared.current) return;
     const q = new URLSearchParams(window.location.search);
-    const link = [q.get("url"), q.get("text"), q.get("title")]
-      .join(" ")
-      .match(/https?:\/\/(?:www\.)?instagram\.com\/[^\s]+/)?.[0];
+    const link = findPostLink([q.get("url"), q.get("text"), q.get("title")].join(" "));
     if (!link) return;
     shared.current = true;
     window.history.replaceState(null, "", window.location.pathname);
-    setUrl(link);
-    void runExtract(link, null);
+    void queue(link);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  if (recipe) {
-    return (
-      <RecipeView
-        recipe={recipe}
-        onBack={() => { setRecipe(null); setPhase("idle"); }}
-        actionSlot={
-          saveState === "saved" ? (
-            <p className="text-center text-sm text-green-600 font-medium py-2">Saved to your recipes</p>
-          ) : saveState === "error" ? (
-            <div className="space-y-2">
-              <p className="text-center text-sm text-red-600">Couldn&apos;t save this recipe.</p>
-              <button
-                onClick={() => persistRecipe(recipe)}
-                className="w-full border border-gray-300 py-3 rounded-xl text-sm font-semibold"
-              >
-                Try again
-              </button>
-            </div>
-          ) : (
-            <p className="text-center text-sm text-gray-400 py-2">Saving…</p>
-          )
-        }
-      />
-    );
-  }
 
   return (
     <div className="flex flex-col items-center justify-center h-full px-6 gap-6">
@@ -421,7 +252,7 @@ function ExtractScreen() {
         <p className="text-gray-500 text-sm mt-1">Turn any Instagram cooking video into a recipe.</p>
       </div>
 
-      <form onSubmit={handleExtract} className="w-full space-y-3">
+      <form onSubmit={handleSubmit} className="w-full space-y-3">
         <input
           type="url"
           value={url}
@@ -431,33 +262,16 @@ function ExtractScreen() {
           disabled={busy}
           required
         />
-        <label className="block text-xs text-gray-500">
-          {file ? `Using file: ${file.name}` : "Mac off or download failing? Pick the saved video instead:"}
-          <input
-            type="file"
-            accept="video/*"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            disabled={busy}
-            className="mt-1 block w-full text-xs"
-          />
-        </label>
         <button
           type="submit"
           disabled={busy}
           className="w-full bg-black text-white py-3 rounded-xl text-sm font-semibold disabled:opacity-40"
         >
-          {busy ? PHASE_MESSAGES[phase] : "Extract Recipe"}
+          {busy ? "Adding…" : "Add Recipe"}
         </button>
       </form>
 
-      {busy && (
-        <div className="flex items-center gap-2 text-sm text-gray-500">
-          <span className="inline-block w-4 h-4 border-2 border-gray-300 border-t-black rounded-full animate-spin" />
-          {PHASE_MESSAGES[phase]}
-        </div>
-      )}
-
-      {phase === "error" && (
+      {errorMsg && (
         <div className="w-full text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-3">
           {errorMsg}
         </div>
@@ -472,14 +286,36 @@ function RecipesScreen() {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [loading, setLoading] = useState(true);
   const [viewing, setViewing] = useState<Recipe | null>(null);
+  const [jobs, setJobs] = useState<{ id: string; url: string; status: "working" | "error"; error?: string }[]>([]);
+
+  async function load() {
+    try {
+      const [r, j] = await Promise.all([
+        fetch("/api/recipes", { cache: "no-store" }).then((x) => x.json()),
+        fetch("/api/jobs", { cache: "no-store" }).then((x) => x.json()),
+      ]);
+      setRecipes(r.recipes ?? []);
+      setJobs(j.jobs ?? []);
+    } catch {}
+    setLoading(false);
+  }
 
   useEffect(() => {
-    fetch("/api/recipes")
-      .then((r) => r.json())
-      .then((d) => setRecipes(d.recipes ?? []))
-      .catch(() => {})
-      .finally(() => setLoading(false));
+    void load();
   }, []);
+
+  // Recipes shared from another app finish in the background; check back while any are working.
+  const working = jobs.some((j) => j.status === "working");
+  useEffect(() => {
+    if (!working) return;
+    const t = setInterval(() => void load(), 5000);
+    return () => clearInterval(t);
+  }, [working]);
+
+  async function dismissJob(id: string) {
+    setJobs((prev) => prev.filter((j) => j.id !== id));
+    await fetch(`/api/jobs/${id}`, { method: "DELETE" });
+  }
 
   async function handleDelete(id: string) {
     await fetch(`/api/recipes/${id}`, { method: "DELETE" });
@@ -525,7 +361,7 @@ function RecipesScreen() {
     );
   }
 
-  if (recipes.length === 0) {
+  if (recipes.length === 0 && jobs.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-full text-center px-6 gap-2">
         <p className="text-gray-400 text-sm">No saved recipes yet.</p>
@@ -539,6 +375,31 @@ function RecipesScreen() {
       <div className="px-4 pt-5 pb-2">
         <h2 className="text-xl font-bold">My Recipes</h2>
       </div>
+      {jobs.length > 0 && (
+        <ul className="px-4 pb-2 space-y-2">
+          {jobs.map((j) => (
+            <li
+              key={j.id}
+              className={`flex items-center gap-3 rounded-xl px-4 py-3 text-sm ${
+                j.status === "error" ? "bg-red-50 text-red-700" : "bg-gray-50 text-gray-600"
+              }`}
+            >
+              {j.status === "working" ? (
+                <span className="inline-block w-4 h-4 border-2 border-gray-300 border-t-black rounded-full animate-spin shrink-0" />
+              ) : null}
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">{j.status === "working" ? "Adding a recipe…" : "Couldn't add a recipe"}</p>
+                <p className="text-xs opacity-70 truncate">{j.status === "error" ? j.error : j.url}</p>
+              </div>
+              {j.status === "error" && (
+                <button onClick={() => dismissJob(j.id)} className="text-xs underline shrink-0">
+                  Dismiss
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       <ul className="divide-y divide-gray-100 px-4">
         {recipes.map((r) => {
           const thumb = r.stepFrames?.[0];
@@ -584,7 +445,7 @@ export default function Home() {
     <div className="max-w-lg mx-auto">
       {/* Screen — full viewport minus nav height (56px) */}
       <div className="h-[100dvh] pb-14 overflow-hidden">
-        {tab === "extract" ? <ExtractScreen /> : <RecipesScreen />}
+        {tab === "extract" ? <ExtractScreen onQueued={() => setTab("recipes")} /> : <RecipesScreen />}
       </div>
 
       {/* Bottom nav — fixed to viewport bottom */}

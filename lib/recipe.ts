@@ -1,23 +1,32 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { NextResponse } from "next/server";
-import type { Recipe } from "@/lib/types";
+import type { Recipe } from "./types";
 
 const client = new Anthropic();
 
-export async function POST(request: Request) {
-  const { frames, caption, igUrl } = await request.json();
-
-  if (!caption && (!Array.isArray(frames) || frames.length === 0)) {
-    return NextResponse.json({ error: "No caption or frames provided" }, { status: 400 });
+export class RecipeError extends Error {
+  constructor(message: string, readonly status = 500) {
+    super(message);
   }
+}
 
-  const frameCount = Array.isArray(frames) ? (frames as string[]).length : 0;
+/** Turn video frames and/or a caption into a recipe. Throws RecipeError. */
+export async function buildRecipe(input: {
+  frames?: string[];
+  caption?: string;
+  igUrl?: string;
+}): Promise<Recipe> {
+  const { caption, igUrl } = input;
+  const frames = input.frames ?? [];
+
+  if (!caption && frames.length === 0) throw new RecipeError("No caption or frames provided", 400);
+
+  const frameCount = frames.length;
 
   // Build content: interleave labeled frames then the text prompt
   const content: Anthropic.MessageParam["content"] = [];
 
   if (frameCount > 0) {
-    (frames as string[]).slice(0, 10).forEach((data, i) => {
+    frames.slice(0, 10).forEach((data, i) => {
       content.push({ type: "text", text: `Frame ${i}:` });
       content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } });
     });
@@ -63,7 +72,7 @@ ${frameInstruction}
     responseText = msg.content.find((b) => b.type === "text")?.text ?? "";
   } catch (err) {
     console.error("Claude API error:", err);
-    return NextResponse.json({ error: "AI analysis failed" }, { status: 500 });
+    throw new RecipeError("AI analysis failed");
   }
 
   let recipeData: Partial<Recipe> & { stepFrameIndices?: number[] };
@@ -72,7 +81,7 @@ ${frameInstruction}
     if (!jsonMatch) throw new Error("No JSON found");
     recipeData = JSON.parse(jsonMatch[0]);
   } catch {
-    return NextResponse.json({ error: "Could not parse recipe from AI response" }, { status: 500 });
+    throw new RecipeError("Could not parse recipe from AI response");
   }
 
   const steps = recipeData.steps ?? [];
@@ -82,7 +91,7 @@ ${frameInstruction}
       ? steps.map((_, i) => {
           const idx =
             indices[i] ?? Math.round((i / Math.max(steps.length - 1, 1)) * (frameCount - 1));
-          return (frames as string[])[Math.min(idx, frameCount - 1)];
+          return frames[Math.min(idx, frameCount - 1)];
         })
       : undefined;
 
@@ -97,5 +106,5 @@ ${frameInstruction}
     notes: recipeData.notes,
   };
 
-  return NextResponse.json({ recipe });
+  return recipe;
 }

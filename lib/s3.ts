@@ -23,6 +23,16 @@ export async function hasVideo(code: string): Promise<boolean> {
   }
 }
 
+/** The stored video's bytes, or null if there isn't one. */
+export async function getVideo(code: string): Promise<Buffer | null> {
+  try {
+    const r = await s3.send(new GetObjectCommand({ Bucket, Key: key(code) }));
+    return Buffer.from(await r.Body!.transformToByteArray());
+  } catch {
+    return null;
+  }
+}
+
 export async function putVideo(code: string, body: Buffer): Promise<void> {
   await s3.send(new PutObjectCommand({ Bucket, Key: key(code), Body: body, ContentType: "video/mp4" }));
 }
@@ -34,11 +44,4 @@ export async function deleteVideo(code: string): Promise<void> {
 /** Signed link for playback. S3 answers Range requests itself, so seeking works. */
 export function playUrl(code: string): Promise<string> {
   return getSignedUrl(s3, new GetObjectCommand({ Bucket, Key: key(code) }), { expiresIn: EXPIRES });
-}
-
-/** Signed link the browser uploads a file to directly (the file never passes through the server). */
-export function uploadUrl(code: string): Promise<string> {
-  return getSignedUrl(s3, new PutObjectCommand({ Bucket, Key: key(code), ContentType: "video/mp4" }), {
-    expiresIn: 900,
-  });
 }

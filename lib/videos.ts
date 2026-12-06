@@ -1,4 +1,4 @@
-import { deleteVideo, hasVideo as isStored, playUrl, putVideo } from "./s3";
+import { deleteVideo, getVideo, hasVideo as isStored, playUrl, putVideo } from "./s3";
 import { cookieArgs, friendlyError, probePost, runYtDlp, spawnErrorMessage } from "@/lib/ytdlp";
 
 // Pre-merged mp4, sorted to prefer h264/aac so the <video> element can decode it
@@ -160,4 +160,16 @@ export async function playbackUrl(url: string): Promise<{ url: string } | { erro
   const r = await job;
   if (!r.ok) return { error: r.error, status: r.status };
   return { url: await playUrl(code) };
+}
+
+/** The video's bytes, from storage if we have it, else downloaded now (and stored). */
+export async function videoBytes(url: string): Promise<{ video: Buffer } | { error: string; status: number }> {
+  const code = shortcode(url);
+  if (!code) return { error: "Invalid Instagram URL", status: 400 };
+  const stored = await getVideo(code);
+  if (stored) return { video: stored };
+  const r = await downloadPost(url);
+  if (!r.ok) return { error: r.error, status: r.status };
+  await cacheVideo(url, r.video);
+  return { video: r.video };
 }
