@@ -54,7 +54,15 @@ export async function listJobs(): Promise<Job[]> {
   const live = jobs.filter((j): j is Job => j !== null);
   const gone = ids.filter((id) => !live.some((j) => j.id === id));
   if (gone.length) await kv.srem("jobs", ...gone);
-  return live.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  // A job the server was killed in the middle of never reports back; don't let it spin forever.
+  const STALE_MS = 6 * 60 * 1000;
+  return live
+    .map((j) =>
+      j.status === "working" && Date.now() - Date.parse(j.startedAt) > STALE_MS
+        ? { ...j, status: "error" as const, error: "Timed out - dismiss this and try sharing it again." }
+        : j
+    )
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
 export async function deleteJob(id: string): Promise<void> {
