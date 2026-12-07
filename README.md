@@ -6,7 +6,9 @@ Paste a post link (or share it from your phone), and a few minutes later the rec
 ## How it works
 
 1. You submit an Instagram post URL. The app queues a job and returns immediately.
-2. The job downloads the video with [yt-dlp](https://github.com/yt-dlp/yt-dlp), picking the first item that actually has video (posts can be carousels mixing photos and video).
+2. The job downloads the video, picking the first item that actually has video (posts can be carousels mixing photos and video).
+   It tries [yt-dlp](https://github.com/yt-dlp/yt-dlp) first, which only works where the binary exists, such as local development.
+   On Vercel it falls back to a hosted downloader API.
 3. [ffmpeg](https://github.com/eugeneware/ffmpeg-static) pulls evenly spaced frames out of the video.
 4. The frames and the post caption go to Claude (vision), which returns structured recipe JSON: ingredients, steps, timings.
 5. The recipe is saved to Redis. The video is kept in a private S3 bucket and played back through short-lived signed links.
@@ -37,11 +39,12 @@ Paste a post link (or share it from your phone), and a few minutes later the rec
 | `lib/kv.ts` | Redis helpers |
 | `lib/s3.ts` | S3 video storage |
 | `lib/notify.ts` | Failure notifications |
-| `scripts/` | Local always-on service: build script and launchd definition |
+| `scripts/` | Deploy and icon-generation helpers |
 
 ## Running it
 
-Requirements: Node 20 or newer, a yt-dlp binary, and accounts for Anthropic, Upstash and (for video storage) AWS.
+Requirements: Node 20 or newer, and accounts for Anthropic, Upstash and AWS.
+A yt-dlp binary is optional and only used locally.
 
 ```bash
 npm install
@@ -58,6 +61,8 @@ npm run dev                        # http://localhost:3000
 | `UPSTASH_REDIS_REST_TOKEN` | yes | Recipe and job storage |
 | `VIDEO_BUCKET` | for video storage | Private S3 bucket name |
 | `AWS_REGION` | for video storage | Region of that bucket |
+| `RAPIDAPI_KEY` | on Vercel | Key for the hosted downloader, used when yt-dlp is unavailable |
+| `RAPIDAPI_HOST` | on Vercel | Host name of that downloader API |
 | `YT_DLP_PATH` | no | yt-dlp location if it is not on `PATH` |
 | `YT_DLP_COOKIES_FILE` | no | `cookies.txt` for private posts |
 | `YT_DLP_COOKIES_BROWSER` | no | Read cookies from a browser profile, for example `chrome:Profile 1` |
@@ -67,23 +72,17 @@ npm run dev                        # http://localhost:3000
 | `NTFY_SERVER` | no | Defaults to `https://ntfy.sh` |
 | `APP_URL` | no | Link opened when a notification is tapped |
 
-## Deployment notes
+## Deployment
 
-yt-dlp needs a real binary and Instagram treats datacenter IPs very differently from a home connection, so downloading does not work from a serverless host.
-The intended setup is a small always-on machine at home, run as a background service:
+The app is deployed on Vercel.
+`npm run deploy` pushes to GitHub, and Vercel builds from there.
+Set the environment variables above in the Vercel project, including the downloader keys and AWS credentials.
+A daily Vercel cron calls the jobs endpoint to pick up failed jobs for retry.
 
-```bash
-./scripts/serve-local.sh   # build, publish a standalone copy, restart the service
-```
-
-The service definition lives in `scripts/com.recipes.server.plist` (macOS launchd).
-It serves a built copy from outside the working tree, so editing code or switching branches never disturbs the running app.
-The paths inside the plist are specific to one machine and need adjusting for yours.
-
-Keep yt-dlp current.
-Instagram changes its internals often, and a stale yt-dlp fails with a misleading "login required" error even on public posts.
+Instagram changes its internals often.
+When running yt-dlp locally, keep it current, because a stale version fails with a misleading "login required" error even on public posts.
 
 ## Status
 
 Personal project, built for one household.
-There is no authentication, so do not expose the service to the public internet.
+There is currently no authentication on the API routes, so treat the deployment URL as private.
