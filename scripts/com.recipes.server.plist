@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Always-on local Cook server.
+  Always-on local Recipes server.
 
-  Install:  cp scripts/com.cook.server.plist ~/Library/LaunchAgents/
-            launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.cook.server.plist
-  Stop:     launchctl bootout gui/$(id -u)/com.cook.server
-  Logs:     ~/Library/Logs/cook/
+  Install:  cp scripts/com.recipes.server.plist ~/Library/LaunchAgents/
+            launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.recipes.server.plist
+  Stop:     launchctl bootout gui/$(id -u)/com.recipes.server
+  Logs:     ~/Library/Logs/recipes/
 
   The node path is nvm's and therefore version-specific - update it after an
   nvm upgrade, or the service will fail to start.
@@ -14,16 +14,16 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.cook.server</string>
+    <string>com.recipes.server</string>
 
     <key>ProgramArguments</key>
     <array>
         <string>/Users/Claude/.nvm/versions/node/v24.21.0/bin/node</string>
-        <string>/Users/Claude/srv/cook/server.js</string>
+        <string>/Users/Claude/srv/recipes/server.js</string>
     </array>
 
     <key>WorkingDirectory</key>
-    <string>/Users/Claude/srv/cook</string>
+    <string>/Users/Claude/srv/recipes</string>
 
     <key>EnvironmentVariables</key>
     <dict>
@@ -45,8 +45,8 @@
     <true/>
 
     <key>StandardOutPath</key>
-    <string>/Users/Claude/Library/Logs/cook/server.log</string>
+    <string>/Users/Claude/Library/Logs/recipes/server.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/Claude/Library/Logs/cook/server.err.log</string>
+    <string>/Users/Claude/Library/Logs/recipes/server.err.log</string>
 </dict>
 </plist>

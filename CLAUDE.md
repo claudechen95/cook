@@ -1,4 +1,4 @@
-# Cook — Claude Code Context
+# Recipes — Claude Code Context
 
 Instagram video → recipe converter. Next.js 16 app router, deployed on Vercel.
 
@@ -71,18 +71,18 @@ Screen); it has a web manifest and declares itself standalone, so it opens
 full-screen without browser chrome.
 
 ```bash
-./scripts/serve-local.sh   # build, publish to ~/srv/cook, restart the service
+./scripts/serve-local.sh   # build, publish to ~/srv/recipes, restart the service
 ```
 
 | | |
 |---|---|
-| Service | `com.cook.server` (`scripts/com.cook.server.plist`) |
-| Runs from | `~/srv/cook` — a standalone build, **not** this worktree |
-| Logs | `~/Library/Logs/cook/` |
-| Stop | `launchctl bootout gui/$(id -u)/com.cook.server` |
-| Start | `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.cook.server.plist` |
+| Service | `com.recipes.server` (`scripts/com.recipes.server.plist`) |
+| Runs from | `~/srv/recipes` — a standalone build, **not** this worktree |
+| Logs | `~/Library/Logs/recipes/` |
+| Stop | `launchctl bootout gui/$(id -u)/com.recipes.server` |
+| Start | `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.recipes.server.plist` |
 
-Why it runs from `~/srv/cook` rather than this directory:
+Why it runs from `~/srv/recipes` rather than this directory:
 
 - Editing code or switching branches can't disturb the running app.
 - The repo's dev-server git guard blocks `checkout`/`pull`/`rebase` while a server

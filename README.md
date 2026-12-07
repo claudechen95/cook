@@ -1,0 +1,89 @@
+# Recipes
+
+Turn an Instagram cooking video into a saved recipe.
+Paste a post link (or share it from your phone), and a few minutes later the recipe appears in your list.
+
+## How it works
+
+1. You submit an Instagram post URL. The app queues a job and returns immediately.
+2. The job downloads the video with [yt-dlp](https://github.com/yt-dlp/yt-dlp), picking the first item that actually has video (posts can be carousels mixing photos and video).
+3. [ffmpeg](https://github.com/eugeneware/ffmpeg-static) pulls evenly spaced frames out of the video.
+4. The frames and the post caption go to Claude (vision), which returns structured recipe JSON: ingredients, steps, timings.
+5. The recipe is saved to Redis. The video is kept in a private S3 bucket and played back through short-lived signed links.
+6. A job that fails is retried automatically, with a wait between tries. When it finally gives up, a push notification is sent through [ntfy](https://ntfy.sh).
+
+## Stack
+
+- Next.js 16 (App Router), TypeScript, Tailwind CSS
+- Anthropic SDK for recipe extraction
+- Upstash Redis for recipes and job state
+- AWS S3 for stored videos
+- Installable to the iOS home screen as a standalone web app
+
+## Project layout
+
+| Path | What it does |
+|---|---|
+| `app/page.tsx` | The single-page UI: submit a link, watch jobs, browse recipes |
+| `app/api/queue` | Accepts a link and starts a background job |
+| `app/api/jobs` | Lists jobs in progress or failed, and restarts retryable ones |
+| `app/api/recipes` | List, save and delete recipes |
+| `app/api/video` | Serves a stored video |
+| `lib/ytdlp.ts` | yt-dlp invocation: binary lookup, cookies, timeout, metadata probe |
+| `lib/videos.ts` | Picks the video item from a post and downloads it |
+| `lib/frames.ts` | Frame extraction with ffmpeg |
+| `lib/recipe.ts` | The Claude call that turns frames and caption into a recipe |
+| `lib/job.ts` | Job pipeline with retry handling |
+| `lib/kv.ts` | Redis helpers |
+| `lib/s3.ts` | S3 video storage |
+| `lib/notify.ts` | Failure notifications |
+| `scripts/` | Local always-on service: build script and launchd definition |
+
+## Running it
+
+Requirements: Node 20 or newer, a yt-dlp binary, and accounts for Anthropic, Upstash and (for video storage) AWS.
+
+```bash
+npm install
+cp .env.local.example .env.local   # then fill in the values
+npm run dev                        # http://localhost:3000
+```
+
+### Environment variables
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | yes | Recipe extraction |
+| `UPSTASH_REDIS_REST_URL` | yes | Recipe and job storage |
+| `UPSTASH_REDIS_REST_TOKEN` | yes | Recipe and job storage |
+| `VIDEO_BUCKET` | for video storage | Private S3 bucket name |
+| `AWS_REGION` | for video storage | Region of that bucket |
+| `YT_DLP_PATH` | no | yt-dlp location if it is not on `PATH` |
+| `YT_DLP_COOKIES_FILE` | no | `cookies.txt` for private posts |
+| `YT_DLP_COOKIES_BROWSER` | no | Read cookies from a browser profile, for example `chrome:Profile 1` |
+| `FFMPEG_PATH` | no | Override the bundled ffmpeg |
+| `JOB_MAX_ATTEMPTS` | no | How many tries a job gets before it is reported as failed |
+| `NTFY_TOPIC` | no | Enables failure notifications. Keep it private, the topic name is the only secret |
+| `NTFY_SERVER` | no | Defaults to `https://ntfy.sh` |
+| `APP_URL` | no | Link opened when a notification is tapped |
+
+## Deployment notes
+
+yt-dlp needs a real binary and Instagram treats datacenter IPs very differently from a home connection, so downloading does not work from a serverless host.
+The intended setup is a small always-on machine at home, run as a background service:
+
+```bash
+./scripts/serve-local.sh   # build, publish a standalone copy, restart the service
+```
+
+The service definition lives in `scripts/com.recipes.server.plist` (macOS launchd).
+It serves a built copy from outside the working tree, so editing code or switching branches never disturbs the running app.
+The paths inside the plist are specific to one machine and need adjusting for yours.
+
+Keep yt-dlp current.
+Instagram changes its internals often, and a stale yt-dlp fails with a misleading "login required" error even on public posts.
+
+## Status
+
+Personal project, built for one household.
+There is no authentication, so do not expose the service to the public internet.
