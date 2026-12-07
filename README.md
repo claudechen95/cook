@@ -68,6 +68,9 @@ npm run dev                        # http://localhost:3000
 | `YT_DLP_COOKIES_BROWSER` | no | Read cookies from a browser profile, for example `chrome:Profile 1` |
 | `FFMPEG_PATH` | no | Override the bundled ffmpeg |
 | `JOB_MAX_ATTEMPTS` | no | How many tries a job gets before it is reported as failed |
+| `APP_TOKEN` | yes in production | Shared secret. Every page and API route requires it, and the app refuses everything if it is unset |
+| `CRON_SECRET` | on Vercel | Lets the daily Vercel cron call the jobs endpoint |
+| `QUEUE_PER_DAY` | no | Links accepted per day across everyone, default 30 |
 | `NTFY_TOPIC` | no | Enables failure notifications. Keep it private, the topic name is the only secret |
 | `NTFY_SERVER` | no | Defaults to `https://ntfy.sh` |
 | `APP_URL` | no | Link opened when a notification is tapped |
@@ -82,7 +85,14 @@ A daily Vercel cron calls the jobs endpoint to pick up failed jobs for retry.
 Instagram changes its internals often.
 When running yt-dlp locally, keep it current, because a stale version fails with a misleading "login required" error even on public posts.
 
+## Access control
+
+Every page and API route sits behind a shared secret.
+Browsers sign in once at `/login`, which sets a long-lived cookie.
+Scripts, such as a phone shortcut, send the secret as `Authorization: Bearer <APP_TOKEN>`.
+Sign-in attempts are limited per address, and new links are capped per day, so a leaked URL cannot run up the Claude or downloader bill.
+When `APP_TOKEN` is unset the app is open in local development and closed in production.
+
 ## Status
 
 Personal project, built for one household.
-There is currently no authentication on the API routes, so treat the deployment URL as private.

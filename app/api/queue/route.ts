@@ -2,6 +2,7 @@ import { after, NextResponse } from "next/server";
 import { listJobs, putJob, type Job } from "@/lib/kv";
 import { runJob } from "@/lib/job";
 import { shortcode } from "@/lib/videos";
+import { allowQueue, QUEUE_PER_DAY } from "@/lib/ratelimit";
 
 // The job runs after the response is sent, and can take a minute or two.
 export const maxDuration = 300;
@@ -14,6 +15,10 @@ export async function POST(request: Request) {
     typeof body.url === "string" ? body.url.match(/https?:\/\/(?:www\.)?instagram\.com\/[^\s]+/)?.[0] : undefined;
   const code = url ? shortcode(url) : null;
   if (!url || !code) return NextResponse.json({ error: "Invalid Instagram URL" }, { status: 400 });
+
+  if (!(await allowQueue())) {
+    return NextResponse.json({ error: `Daily limit of ${QUEUE_PER_DAY} links reached. Try again tomorrow.` }, { status: 429 });
+  }
 
   // The same post shared twice while it's still being worked on is one job.
   const existing = (await listJobs()).find((j) => !j.permanent && shortcode(j.url) === code);
